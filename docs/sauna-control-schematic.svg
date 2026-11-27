@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="464" viewBox="0 0 1000 464" role="img" aria-labelledby="title desc">
+  <title id="title">Sauna heater control schematic</title>
+  <desc id="desc">The manual switch signals Shelly input S1. Output O1 controls a contactor coil and O2 controls a green status lamp. The three sensor conductors connect each DS18B20 to the Add-on's shared 1-Wire bus. Dashed lines show functional links.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 7 3.5 0 7Z" fill="#151515"/>
+    </marker>
+    <circle id="terminal" r="3.5" fill="#fff" stroke="#151515" stroke-width="1.25"/>
+    <style>
+      text { font: 16px Arial, "Liberation Sans", sans-serif; fill: #151515; }
+      .heading { font-size: 17px; font-weight: 700; }
+      .device { font-size: 17px; }
+      .label { font-size: 14px; }
+      .pin { font-size: 15px; font-weight: 700; }
+      .tag { font-size: 16px; }
+      .center { text-anchor: middle; }
+      .conductor, .link, .outline { fill: none; stroke: #151515; stroke-width: 1.25; }
+      .link { stroke-dasharray: 6 4; }
+      .outline { fill: #fff; }
+    </style>
+  </defs>
+  <path fill="#fff" d="M0 0h1000v464H0z"/>
+
+  <text class="heading" x="48" y="38">Heater control</text>
+  <text class="heading" x="556" y="38">Temperature sensors</text>
+  <text class="tag" x="48" y="84">-A1</text>
+  <text class="tag" x="556" y="84">-A2</text>
+  <rect class="outline" x="48" y="94" width="380" height="101"/>
+  <rect class="outline" x="556" y="94" width="394" height="101"/>
+  <text class="device center" x="238" y="120">Shelly Plus 2PM</text>
+  <text class="device center" x="753" y="120">Shelly Plus Add-on</text>
+  <text class="label center" x="753" y="143">Shared 1-Wire bus</text>
+
+  <!-- Plug-in interface between the two devices -->
+  <path class="link" d="M428 142H556"/>
+  <text class="label center" x="492" y="130">Plug-in interface</text>
+
+  <!-- Physical terminal labels and corresponding script channels -->
+  <text class="label center" x="108" y="151">input:0</text>
+  <text class="label center" x="238" y="151">switch:0</text>
+  <text class="label center" x="368" y="151">switch:1</text>
+  <text class="pin center" x="108" y="173">S1</text>
+  <text class="pin center" x="238" y="173">O1</text>
+  <text class="pin center" x="368" y="173">O2</text>
+  <use href="#terminal" x="108" y="187"/>
+  <use href="#terminal" x="238" y="187"/>
+  <use href="#terminal" x="368" y="187"/>
+
+  <!-- Logical connections to the switch, coil and lamp -->
+  <path class="link" d="M108 267V191" marker-end="url(#arrow)"/>
+  <path class="link" d="M238 191V267" marker-end="url(#arrow)"/>
+  <path class="link" d="M368 191V267" marker-end="url(#arrow)"/>
+
+  <path class="conductor" d="M108 275v13l17 25M108 319v16"/>
+  <text class="tag" x="70" y="311">-S1</text>
+  <text class="label center" x="108" y="365">Manual switch</text>
+
+  <path class="conductor" d="M238 275v15m0 24v21"/>
+  <rect class="outline" x="215" y="290" width="46" height="24"/>
+  <text class="tag" x="183" y="308">-K1</text>
+  <text class="label" x="246" y="285">A1</text>
+  <text class="label" x="246" y="331">A2</text>
+  <text class="label center" x="238" y="365">Contactor coil</text>
+
+  <path class="conductor" d="M368 275v14m0 28v18"/>
+  <circle class="outline" cx="368" cy="303" r="14"/>
+  <path class="conductor" d="M358 293l20 20m0-20-20 20"/>
+  <text class="tag" x="321" y="309">-H1</text>
+  <text class="label center" x="368" y="365">Green status lamp</text>
+
+  <!-- Each sensor uses its own set of Add-on terminals -->
+  <text class="pin center" x="585" y="173">VCC</text>
+  <text class="pin center" x="635" y="173">DATA</text>
+  <text class="pin center" x="685" y="173">GND</text>
+  <text class="pin center" x="821" y="173">VCC</text>
+  <text class="pin center" x="871" y="173">DATA</text>
+  <text class="pin center" x="921" y="173">GND</text>
+
+  <rect class="outline" x="556" y="312" width="158" height="91"/>
+  <rect class="outline" x="792" y="312" width="158" height="91"/>
+  <path class="conductor" d="M585 187V322m50-135v135m50-135v135M821 187V322m50-135v135m50-135v135"/>
+  <use href="#terminal" x="585" y="187"/>
+  <use href="#terminal" x="635" y="187"/>
+  <use href="#terminal" x="685" y="187"/>
+  <use href="#terminal" x="821" y="187"/>
+  <use href="#terminal" x="871" y="187"/>
+  <use href="#terminal" x="921" y="187"/>
+  <use href="#terminal" x="585" y="322"/>
+  <use href="#terminal" x="635" y="322"/>
+  <use href="#terminal" x="685" y="322"/>
+  <use href="#terminal" x="821" y="322"/>
+  <use href="#terminal" x="871" y="322"/>
+  <use href="#terminal" x="921" y="322"/>
+
+  <text class="pin center" x="585" y="346">VDD</text>
+  <text class="pin center" x="635" y="346">DQ</text>
+  <text class="pin center" x="685" y="346">GND</text>
+  <text class="pin center" x="821" y="346">VDD</text>
+  <text class="pin center" x="871" y="346">DQ</text>
+  <text class="pin center" x="921" y="346">GND</text>
+  <text class="device center" x="635" y="382">DS18B20</text>
+  <text class="device center" x="871" y="382">DS18B20</text>
+  <text class="tag" x="516" y="329">-B1</text>
+  <text class="tag" x="752" y="329">-B2</text>
+  <text class="label center" x="635" y="426">temperature:100</text>
+  <text class="label center" x="871" y="426">temperature:101</text>
+
+  <path class="link" d="M48 425H79"/>
+  <text class="label" x="88" y="430">Functional link</text>
+</svg>

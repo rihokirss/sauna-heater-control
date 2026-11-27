@@ -89,6 +89,14 @@ Users with **basic JavaScript knowledge** and experience with **Shelly devices**
 
 ## **Installation**
 
+![Functional schematic showing the Shelly inputs and outputs, contactor coil, indicator lamp, and two DS18B20 sensors](docs/sauna-control-schematic.svg)
+
+The diagram shows the default script configuration. Dashed lines show functional
+links to the manual switch, contactor coil and status lamp. Use the equipment
+manuals for the supply, contactor and heater circuits.
+[Shelly Plus 2PM documentation](https://www.shelly.com/blogs/documentation/shelly-plus-2pm) ·
+[Shelly Plus Add-on documentation](https://www.shelly.com/blogs/documentation/shelly-plus-add-on)
+
 To install and use these scripts:
 
 1. **Set up your Shelly Plus 2PM** with the necessary addons and DS18B20 temperature sensors.
