@@ -5,11 +5,11 @@
  * 2) Shelly KVS (older devices)
  *
  * To modify settings on devices with Virtual Components:
- * - Access the web UI and adjust settings directly
+ * - Adjust settings in the web UI and restart the script
  *
  * To modify settings on devices with KVS storage:
  * - Access Menu → Advanced → KVS on the Shelly web page
- * - Update the SaunaConfig key
+ * - Update the SaunaConfig<scriptId> key
  * - Restart the script to apply changes
  */
 let CONFIG = {
@@ -22,26 +22,21 @@ let CONFIG = {
   thermal_runaway: 30,          // Max allowed temperature difference (°C)
   thermal_runaway_max: 110,     // Max allowed temperature (°C)
   safety_script_name: "heater_watchdog", // Name of the watchdog script
-  consecutive_null_threshold: 5, // Number of consecutive failed sensor readings before stopping
+  consecutive_null_threshold: 5, // Number of failed readings before ending the session
   debug: false,                  // Debug mode status
   manualKVS: false              // Force KVS mode (true) instead of Virtual Components (false)
 };
 
 let saunaActive = false;        // Boolean indicating if sauna control is active
 let startTime = null;           // Timer tracking the start of sauna operation
-let error_difference = false;
-let error_maxtemp = false;
-let safetyScriptRunning = true; // Global variable for the status of the safety script
-let errorActive = false;        // Global error status
+let watchdogCheck = null;
 let blinkTimer = null;          // Timer for blinking the green light
 let consecutiveNullCount = 0;   // Counter for consecutive sensor read failures
 
 let scriptState = {
   scriptId: Shelly.getCurrentScriptId(),
   printId: "SaunaCtrl: ",
-  configLoaded: false,
-  version: 1.1,
-  asyncCounter: 0
+  version: 1.1
 };
 
 /*  =========  VIRTUAL COMPONENTS & KVS FUNCTIONS  =========  */
@@ -146,42 +141,22 @@ function compareVersion(minVersion, currentVersion) {
   return false;
 }
 
-// Load configuration from Virtual Components into memory
+// Read the six settings directly by ID. The component list can be paginated.
 function loadConfigFromVC() {
-  scriptState.asyncCounter++;
-  let vcMapping = [
-    ["temp_setpoint", "number:200"],
-    ["temp_delta", "number:201"],
-    ["timer_on", "number:202"],
-    ["thermal_runaway", "number:203"],
-    ["thermal_runaway_max", "number:204"],
-    ["consecutive_null_threshold", "number:205"]
-  ];
+  let keys = ["temp_setpoint", "temp_delta", "timer_on", "thermal_runaway",
+              "thermal_runaway_max", "consecutive_null_threshold"];
 
-  Shelly.call("Shelly.GetComponents", { dynamic_only: true, include: ["status"] },
-    function (res, err) {
-      if (err === 0 && res && res.components) {
-        let components = res.components;
-        for (let i = 0; i < vcMapping.length; i++) {
-          for (let j = 0; j < components.length; j++) {
-            if (vcMapping[i][1] === components[j].key) {
-              let value = components[j].status.value;
-              // Convert timer from hours to milliseconds
-              if (vcMapping[i][0] === "timer_on") {
-                CONFIG[vcMapping[i][0]] = value * 60 * 60 * 1000;
-              } else {
-                CONFIG[vcMapping[i][0]] = value;
-              }
-              break;
-            }
-          }
-        }
-        print(scriptState.printId, "Configuration loaded from Virtual Components");
-        scriptState.configLoaded = true;
-      }
-      scriptState.asyncCounter--;
+  for (let i = 0; i < keys.length; i++) {
+    let status = Shelly.getComponentStatus("number", 200 + i);
+    if (!status || !isFiniteNumber(status.value)) {
+      print(scriptState.printId, "Missing or invalid virtual setting: " + keys[i]);
+      return;
     }
-  );
+    CONFIG[keys[i]] = keys[i] === "timer_on" ? status.value * 60 * 60 * 1000 : status.value;
+  }
+
+  print(scriptState.printId, "Configuration loaded from Virtual Components");
+  startControl();
 }
 
 // Save configuration to KVS (using short keys to stay under 255 char limit)
@@ -216,89 +191,58 @@ function saveConfigToKVS() {
 
 // Load configuration from KVS (supports both old long keys and new short keys)
 function loadConfigFromKVS() {
-  scriptState.asyncCounter++;
-  Shelly.call('KVS.Get', { key: "SaunaConfig" + scriptState.scriptId },
-    function (res, err) {
-      if (err === 0 && res && res.value) {
-        let data = JSON.parse(res.value);
-        // Support both old (long) and new (short) key formats
-        CONFIG.temp_setpoint = data.ts || data.temp_setpoint;
-        CONFIG.temp_delta = data.td || data.temp_delta;
-        CONFIG.timer_on = data.to || data.timer_on;
-        CONFIG.switch_id = data.si !== undefined ? data.si : data.switch_id;
-        CONFIG.greenlight_id = data.gi !== undefined ? data.gi : data.greenlight_id;
-        CONFIG.input_id = data.ii !== undefined ? data.ii : data.input_id;
-        CONFIG.thermal_runaway = data.tr || data.thermal_runaway;
-        CONFIG.thermal_runaway_max = data.tm || data.thermal_runaway_max;
-        CONFIG.safety_script_name = data.sn || data.safety_script_name;
-        CONFIG.consecutive_null_threshold = data.ct || data.consecutive_null_threshold;
-        CONFIG.debug = data.db !== undefined ? data.db : data.debug;
-        CONFIG.manualKVS = typeof (data.mk || data.manualKVS) === "boolean" ? (data.mk || data.manualKVS) : CONFIG.manualKVS;
-        print(scriptState.printId, "Configuration loaded from KVS");
-        scriptState.configLoaded = true;
+  Shelly.call("KVS.Get", { key: "SaunaConfig" + scriptState.scriptId },
+    function (res, err, msg) {
+      if (err === -105) { // Key not found on first run
+        saveConfigToKVS();
+        startControl();
+        return;
       }
-      scriptState.asyncCounter--;
+      if (err !== 0 || !res) {
+        print(scriptState.printId, "Failed to load KVS configuration:", msg);
+        return;
+      }
+
+      let data = typeof res.value === "string" ? JSON.parse(res.value) : res.value;
+      if (!data || typeof data !== "object") {
+        print(scriptState.printId, "Invalid KVS configuration");
+        return;
+      }
+
+      let keys = [
+        ["temp_setpoint", "ts"], ["temp_delta", "td"], ["timer_on", "to"],
+        ["switch_id", "si"], ["greenlight_id", "gi"], ["input_id", "ii"],
+        ["thermal_runaway", "tr"], ["thermal_runaway_max", "tm"],
+        ["safety_script_name", "sn"], ["consecutive_null_threshold", "ct"],
+        ["debug", "db"]
+      ];
+      for (let i = 0; i < keys.length; i++) {
+        let key = keys[i][0];
+        let shortKey = keys[i][1];
+        let value = data[shortKey] !== undefined ? data[shortKey] : data[key];
+        if (value !== undefined) CONFIG[key] = value;
+      }
+      print(scriptState.printId, "Configuration loaded from KVS");
+      startControl();
     }
   );
 }
 
-// Delete all existing Virtual Components (for clean installation)
-function deleteVirtualComponents(components) {
-  if (scriptState.asyncCounter < 5) {
-    for (let i = 0; i < 1 && i < components.length; i++) {
-      let key = components.splice(0, 1)[0].key;
-      scriptState.asyncCounter++;
-      Shelly.call("Virtual.Delete", { key: key },
-        function (res, err, msg) {
-          if (err === 0) {
-            print(scriptState.printId, "Deleted virtual component: " + key);
-          } else {
-            print(scriptState.printId, "Failed to delete VC:", msg);
-          }
-          scriptState.asyncCounter--;
-        }
-      );
+// Create missing virtual components one at a time, leaving saved values intact.
+function addVirtualComponents(components) {
+  if (components.length === 0) {
+    setVirtualComponentGroup();
+    return;
+  }
+
+  let component = components.splice(0, 1)[0];
+  Shelly.call("Virtual.Add", component, function (res, err, msg, remaining) {
+    if (err !== 0) {
+      print(scriptState.printId, "Failed to create virtual component:", msg);
+      return;
     }
-  }
-
-  if (components.length > 0) {
-    Timer.set(1000, false, deleteVirtualComponents, components);
-  } else {
-    waitForAsync(createVirtualComponents);
-  }
-}
-
-// Create Virtual Components
-function createVirtualComponents() {
-  let vcDefinitions = defineVirtualComponents();
-  addVirtualComponents(vcDefinitions);
-}
-
-// Add Virtual Components one by one
-function addVirtualComponents(vcList) {
-  if (scriptState.asyncCounter < 5) {
-    for (let i = 0; i < 1 && i < vcList.length; i++) {
-      let comp = vcList.splice(0, 1)[0];
-      scriptState.asyncCounter++;
-      Shelly.call("Virtual.Add",
-        { type: comp.type, id: comp.id, config: comp.config },
-        function (res, err, msg) {
-          if (err === 0) {
-            print(scriptState.printId, "Created virtual component:", res.key);
-          } else {
-            print(scriptState.printId, "Failed to create VC:", msg);
-          }
-          scriptState.asyncCounter--;
-        }
-      );
-    }
-  }
-
-  if (vcList.length > 0) {
-    Timer.set(1000, false, addVirtualComponents, vcList);
-  } else {
-    waitForAsync(setVirtualComponentGroup);
-  }
+    addVirtualComponents(remaining);
+  }, components);
 }
 
 // Group Virtual Components together
@@ -325,173 +269,57 @@ function setVirtualComponentGroup() {
   });
 }
 
-// Wait for async operations to complete
-function waitForAsync(callback) {
-  if (scriptState.asyncCounter !== 0) {
-    Timer.set(1000, false, waitForAsync, callback);
-    return;
-  }
-  callback();
-}
-
-// Initialize configuration system
 function initializeConfig() {
-  if (isVirtualComponentsSupported()) {
-    print(scriptState.printId, "Virtual Components mode detected");
-    // Check if we need to create VCs by looking at KVS version
-    Shelly.call('KVS.Get', { key: "SaunaConfig" + scriptState.scriptId },
-      function (kvsRes, kvsErr) {
-        let needsVCCreation = true;
-
-        // If KVS exists and has version >= 1.0, VCs should already exist
-        if (kvsErr === 0 && kvsRes && kvsRes.value) {
-          let kvsData = JSON.parse(kvsRes.value);
-          let ver = kvsData.v || kvsData.version; // Support both short and long key
-          if (ver && ver >= 1.0) {
-            needsVCCreation = false;
-          }
-        }
-
-        if (needsVCCreation) {
-          print(scriptState.printId, "Creating new Virtual Components (first run)");
-          createVirtualComponents();
-          // Save version to KVS to mark that VCs are created
-          saveConfigToKVS();
-        } else {
-          print(scriptState.printId, "Loading configuration from existing Virtual Components");
-          loadConfigFromVC();
-        }
-      }
-    );
-  } else {
+  if (!isVirtualComponentsSupported()) {
     print(scriptState.printId, "KVS storage mode");
     loadConfigFromKVS();
-    // Save initial config if not exists
-    Timer.set(2000, false, function() {
-      if (!scriptState.configLoaded) {
-        saveConfigToKVS();
-      }
-    });
+    return;
+  }
+
+  print(scriptState.printId, "Virtual Components mode");
+  let definitions = defineVirtualComponents();
+  let missing = [];
+  for (let i = 0; i < definitions.length; i++) {
+    let component = definitions[i];
+    if (!Shelly.getComponentStatus(component.type, component.id)) {
+      missing.push(component);
+    }
+  }
+
+  if (missing.length > 0) {
+    addVirtualComponents(missing);
+  } else {
+    loadConfigFromVC();
   }
 }
 
 /*  =========  END: VIRTUAL COMPONENTS & KVS FUNCTIONS  =========  */
 
-// Safely get temperature sensor value (returns null if sensor not found)
+function isFiniteNumber(value) {
+  // Subtracting a non-finite number from itself does not produce zero.
+  return typeof value === "number" && value - value === 0;
+}
+
 function getSensorTemp(sensorId) {
-  let sensor = Shelly.getComponentStatus('Temperature', sensorId);
-  if (sensor !== null && sensor !== undefined) {
-    return sensor.tC;
-  }
-  return null;
+  let sensor = Shelly.getComponentStatus("Temperature", sensorId);
+  if (!sensor || (sensor.errors && sensor.errors.length > 0)) return null;
+  return isFiniteNumber(sensor.tC) ? sensor.tC : null;
 }
 
-// Error checking – modified to wait for 'consecutive_null_threshold' failed readings before stopping
-function errorCheck() {
-  let sauna_temp1 = getSensorTemp(100);
-  let sauna_temp2 = getSensorTemp(101);
-  let errorMessages = [];
-
-  // Check if sensor readings are available
-  if (typeof sauna_temp1 !== 'number' || typeof sauna_temp2 !== 'number') {
-      consecutiveNullCount++;
-      if (consecutiveNullCount < CONFIG.consecutive_null_threshold) {
-          if (CONFIG.debug) console.log("WARNING: Sensor data missing (attempt " + consecutiveNullCount + "/" + CONFIG.consecutive_null_threshold + "). Temp1: " + sauna_temp1 + ", Temp2: " + sauna_temp2);
-          return false;
-      } else {
-          errorMessages.push("Invalid or missing sensor data after " + CONFIG.consecutive_null_threshold + " consecutive readings. Temp1: " + sauna_temp1 + ", Temp2: " + sauna_temp2);
-      }
-  } else {
-      consecutiveNullCount = 0; // Reset counter when data is available
-  }
-  
-  // Check if the safety script is running
-  checkSafetyScript();
-  
-  // Temperature difference check
-  let diff = Math.abs(sauna_temp1 - sauna_temp2);
-  if (diff > CONFIG.thermal_runaway) {
-      error_difference = true;
-      errorMessages.push("Sensor temperature difference exceeded limit. Limit: " + CONFIG.thermal_runaway + ", actual: " + diff);
-  } else {
-      error_difference = false;
-  }
-  
-  // Max temperature check
-  let maxTemp = Math.max(sauna_temp1, sauna_temp2);
-  if (maxTemp > CONFIG.thermal_runaway_max) {
-      error_maxtemp = true;
-      errorMessages.push("Max allowed temperature exceeded. Limit: " + CONFIG.thermal_runaway_max + ", actual: " + maxTemp);
-  } else {
-      error_maxtemp = false;
-  }
-  
-  // Check if safety script is running
-  if (!safetyScriptRunning) {
-      errorMessages.push("Safety script '" + CONFIG.safety_script_name + "' is not running.");
-  }
-  
-  // If any error condition is met, stop the heater and log errors
-  if (errorMessages.length > 0) {
-      Shelly.call("Switch.Set", { id: CONFIG.switch_id, on: false });
-      saunaActive = false;
-      errorActive = true;
-      console.log("ERROR: Heater stopped due to the following reasons:");
-      errorMessages.forEach(function(msg) {
-         console.log("  - " + msg);
-      });
-      startBlinkingGreenLight();
-      return true;
-  } else {
-      errorActive = false;
-      stopBlinkingGreenLight();
-      return false;
-  }
-}
-
-// Check if the safety script is running. If not, return false
-function checkSafetyScript() {
-  Shelly.call('Script.List', {}, function(result, err_code, err_message) {
-    if (err_code === 0) {
-      let scriptFound = false;
-      let scriptRunning = false;
-
-      for (let i = 0; i < result.scripts.length; i++) {
-        
-        if (result.scripts[i].name === CONFIG.safety_script_name) {
-          //print(result.scripts[i].name);
-          //print(CONFIG.safety_script_name);
-          scriptFound = true;
-          scriptRunning = result.scripts[i].running;
-          break;
-        }
-      }
-      
-      if (scriptFound) {
-          if (scriptRunning) {
-              if (CONFIG.debug) console.log("DEBUG: Safety script '" + CONFIG.safety_script_name + "' is running.");
-              safetyScriptRunning = true;
-          } else {
-              console.log("ERROR: Safety script '" + CONFIG.safety_script_name + "' found but not running.");
-              safetyScriptRunning = false;
-          }
-      } else {
-          console.log("ERROR: Safety script '" + CONFIG.safety_script_name + "' not found.");
-          safetyScriptRunning = false;
-      }
-    } else {
-      console.log("ERROR: Failed to list scripts: " + err_message);
-      safetyScriptRunning = false;
-    }
-  });
+function stopWithError(message) {
+  Shelly.call("Switch.Set", { id: CONFIG.switch_id, on: false });
+  saunaActive = false;
+  startTime = null;
+  console.log("ERROR: Heater stopped. " + message);
+  startBlinkingGreenLight();
 }
 
 // Function to start blinking the green light
 function startBlinkingGreenLight() {
   if (blinkTimer === null) {
     blinkTimer = Timer.set(1000, true, function() {
-      let currentState = Shelly.getComponentStatus('Switch', CONFIG.greenlight_id).output;
-      Shelly.call("Switch.Set", { id: CONFIG.greenlight_id, on: !currentState });
+      let light = Shelly.getComponentStatus("Switch", CONFIG.greenlight_id);
+      if (light) Shelly.call("Switch.Set", { id: CONFIG.greenlight_id, on: !light.output });
     });
     if (CONFIG.debug) console.log("DEBUG: Green light started blinking.");
   }
@@ -507,69 +335,99 @@ function stopBlinkingGreenLight() {
   }
 }
 
-// Function to read temperature and control the heater
+// Use a fresh watchdog result for each control cycle before allowing heat.
 function ControlSauna() {
-  let heater_active = Shelly.getComponentStatus('Switch', CONFIG.switch_id).output; // Get the current state of the heater
-  let sauna_temp1 = getSensorTemp(100);
-  let sauna_temp2 = getSensorTemp(101);
-  let timeActive = Date.now() - startTime;
-  let error_active = errorCheck();
-  
-  // If sauna control is not active or operating time exceeded and heater is active, turn off the heater
-  if (error_active || !saunaActive || !startTime || (Date.now() - startTime) > CONFIG.timer_on) {
-    if (heater_active) {
-      Shelly.call("Switch.Set", { id: CONFIG.switch_id, on: false });
-      if (CONFIG.debug) console.log("Heater turned off. saunaActive:" + saunaActive + " startTime:" + startTime + " timeActive:" + Math.round(timeActive / 1000));
+  if (watchdogCheck !== null) {
+    watchdogCheck.expired = true;
+    stopWithError("Safety script check did not return.");
+    return;
+  }
+  watchdogCheck = { expired: false };
+  Shelly.call("Script.List", {}, function (result, err, msg) {
+    let expired = watchdogCheck.expired;
+    watchdogCheck = null;
+    if (expired) return;
+    if (err !== 0 || !result || !result.scripts) {
+      stopWithError("Failed to list scripts: " + msg);
+      return;
     }
-    // stop further function execution
+
+    for (let i = 0; i < result.scripts.length; i++) {
+      let script = result.scripts[i];
+      if (script && script.name === CONFIG.safety_script_name && script.running === true) {
+        regulateTemperature();
+        return;
+      }
+    }
+    stopWithError("Safety script '" + CONFIG.safety_script_name + "' is missing or stopped.");
+  });
+}
+
+function regulateTemperature() {
+  let heater = Shelly.getComponentStatus("Switch", CONFIG.switch_id);
+  if (!heater) {
+    stopWithError("Heater output is unavailable.");
     return;
   }
 
-  // Turn off the heater if the temperature is too high or sensor readings differ too much
-  if (heater_active && (error_active || Math.max(sauna_temp1, sauna_temp2) >= CONFIG.temp_setpoint)) {
+  let timeActive = Date.now() - startTime;
+  if (saunaActive && timeActive >= CONFIG.timer_on) {
+    saunaActive = false;
+    startTime = null;
+    Shelly.call("Switch.Set", { id: CONFIG.greenlight_id, on: false });
+  }
+
+  let temp1 = getSensorTemp(100);
+  let temp2 = getSensorTemp(101);
+  if ((temp1 !== null && temp1 > CONFIG.thermal_runaway_max) ||
+      (temp2 !== null && temp2 > CONFIG.thermal_runaway_max)) {
+    stopWithError("Max allowed temperature exceeded. Readings: " + temp1 + ", " + temp2);
+    return;
+  }
+
+  if (temp1 === null || temp2 === null) {
+    consecutiveNullCount++;
+    if (consecutiveNullCount >= CONFIG.consecutive_null_threshold) {
+      stopWithError("Missing sensor data for " + consecutiveNullCount + " consecutive readings.");
+    } else if (heater.output) {
+      Shelly.call("Switch.Set", { id: CONFIG.switch_id, on: false });
+    }
+    return;
+  }
+  consecutiveNullCount = 0;
+
+  if (Math.abs(temp1 - temp2) > CONFIG.thermal_runaway) {
+    stopWithError("Sensor temperature difference exceeded the limit. Readings: " + temp1 + ", " + temp2);
+    return;
+  }
+  stopBlinkingGreenLight();
+
+  let maxTemp = Math.max(temp1, temp2);
+  if (heater.output && (!saunaActive || maxTemp >= CONFIG.temp_setpoint)) {
     Shelly.call("Switch.Set", { id: CONFIG.switch_id, on: false });
-    if (CONFIG.debug) console.log("Heater off, max temp: " + Math.max(sauna_temp1, sauna_temp2));
-  } else if (!heater_active && !error_active && (Math.max(sauna_temp1, sauna_temp2) < CONFIG.temp_setpoint - CONFIG.temp_delta)) {
-    // Turns on the heater if the temperature is lower than the set limit
+  } else if (!heater.output && saunaActive && maxTemp < CONFIG.temp_setpoint - CONFIG.temp_delta) {
     Shelly.call("Switch.Set", { id: CONFIG.switch_id, on: true });
-    if (CONFIG.debug) console.log("Heater on, min temp: " + Math.max(sauna_temp1, sauna_temp2));
   }
 
   if (CONFIG.debug) {
-    console.log("Heater active: " + heater_active);
-    console.log("Sauna active (s): " + Math.round(timeActive / 1000));
-    console.log("Temp1: " + sauna_temp1 + ", Temp2: " + sauna_temp2);   
+    console.log("Heater active: " + heater.output);
+    console.log("Sauna active (s): " + (saunaActive ? Math.round(timeActive / 1000) : 0));
+    console.log("Temp1: " + temp1 + ", Temp2: " + temp2);
   }
 }
 
 /*  =========  EVENT HANDLERS & INITIALIZATION  =========  */
 
-// Event handler for sauna control input
-Shelly.addEventHandler(function (event) {
-  if (typeof event.info.event === "undefined") return;
-  if (event.info.component === "input:" + JSON.stringify(CONFIG.input_id)) {
-    if (event.info.state) {
-        saunaActive = true;
-        stopBlinkingGreenLight();
-        Shelly.call("Switch.Set", { id: CONFIG.greenlight_id, on: true });
-        startTime = Date.now(); // Käivitab taimeri, kui sauna on aktiveeritud
-        if (CONFIG.debug) {
-          console.log("Sauna activated at: " + startTime);
-          console.log("Input state: " + event.info.state);
-        }
-    } else {
-        saunaActive = false;   // Lülitab sauna juhtimise välja
-        Shelly.call("Switch.Set", { id: CONFIG.greenlight_id, on: false });
-        if (CONFIG.debug) {
-          console.log("Sauna deactivated");
-          console.log("Input state: " + event.info.state);
-        }
-    }
-  }
-});
+function handleInput(event) {
+  if (!event.info || typeof event.info.event === "undefined") return;
+  if (event.info.component !== "input:" + JSON.stringify(CONFIG.input_id)) return;
 
-// Initialize configuration (load from Virtual Components or KVS)
-initializeConfig();
+  saunaActive = !!event.info.state;
+  if (saunaActive) stopBlinkingGreenLight();
+  startTime = saunaActive ? Date.now() : null;
+  Shelly.call("Switch.Set", { id: CONFIG.greenlight_id, on: saunaActive });
+  if (CONFIG.debug) console.log(saunaActive ? "Sauna activated" : "Sauna deactivated");
+}
 
 // Check if temperature sensors are connected
 function checkSensors() {
@@ -587,21 +445,56 @@ function checkSensors() {
   }
 }
 
-// Check sensors on startup
-Timer.set(2000, false, checkSensors);
-
-// Configure switches
-Shelly.call("Switch.SetConfig", { id: CONFIG.switch_id, config: {auto_off_delay: CONFIG.timer_on/1000, auto_off: true, auto_on: false, in_mode: "detached", initial_state: "off" }});
-Shelly.call("Switch.SetConfig", { id: CONFIG.greenlight_id, config: {in_mode: "detached", initial_state: "off" }});
-
-// Set a timer to read temperature every 10 seconds
-Timer.set(10000, true, ControlSauna);
-
-// Logs the input status if debug mode is enabled
-if (CONFIG.debug) {
-   console.log("START: Sauna active: " + saunaActive);
-   console.log("START: Heater on: " + Shelly.getComponentStatus('Switch', CONFIG.switch_id).output);
-   console.log("START: Sauna switch on: " + Shelly.getComponentStatus('Input', CONFIG.switch_id).state);
+function isComponentId(id) {
+  return isFiniteNumber(id) && id >= 0 && Math.floor(id) === id;
 }
 
-print(scriptState.printId, "Sauna heater control script v" + scriptState.version + " started");
+function startControl() {
+  if (!isComponentId(CONFIG.switch_id) || !isComponentId(CONFIG.greenlight_id) ||
+      !isComponentId(CONFIG.input_id) || CONFIG.switch_id === CONFIG.greenlight_id ||
+      !Shelly.getComponentStatus("Switch", CONFIG.switch_id) ||
+      !Shelly.getComponentStatus("Switch", CONFIG.greenlight_id) ||
+      !Shelly.getComponentStatus("Input", CONFIG.input_id)) {
+    print(scriptState.printId, "Invalid switch or input configuration");
+    return;
+  }
+
+  // A restarted script has no active heating session.
+  Shelly.call("Switch.Set", { id: CONFIG.switch_id, on: false });
+
+  if (!isFiniteNumber(CONFIG.timer_on) || CONFIG.timer_on <= 0 ||
+      !isFiniteNumber(CONFIG.temp_setpoint) || CONFIG.temp_setpoint <= 0 ||
+      !isFiniteNumber(CONFIG.temp_delta) || CONFIG.temp_delta < 0 ||
+      !isFiniteNumber(CONFIG.thermal_runaway) || CONFIG.thermal_runaway < 0 ||
+      !isFiniteNumber(CONFIG.thermal_runaway_max) || CONFIG.thermal_runaway_max <= 0 ||
+      !isComponentId(CONFIG.consecutive_null_threshold) || CONFIG.consecutive_null_threshold < 1 ||
+      typeof CONFIG.safety_script_name !== "string" || CONFIG.safety_script_name === "") {
+    print(scriptState.printId, "Invalid temperature, runtime, sensor threshold or watchdog configuration");
+    return;
+  }
+
+  let heaterConfig = {
+    auto_off_delay: CONFIG.timer_on / 1000,
+    auto_off: true,
+    auto_on: false,
+    in_mode: "detached",
+    initial_state: "off"
+  };
+  Shelly.call("Switch.SetConfig", { id: CONFIG.switch_id, config: heaterConfig },
+    function (res, err, msg) {
+      if (err !== 0) {
+        print(scriptState.printId, "Failed to configure heater output:", msg);
+        return;
+      }
+      Shelly.call("Switch.SetConfig", {
+        id: CONFIG.greenlight_id, config: { in_mode: "detached", initial_state: "off" }
+      });
+      Shelly.addEventHandler(handleInput);
+      Timer.set(2000, false, checkSensors);
+      Timer.set(10000, true, ControlSauna);
+      print(scriptState.printId, "Sauna heater control script v" + scriptState.version + " started");
+    }
+  );
+}
+
+initializeConfig();

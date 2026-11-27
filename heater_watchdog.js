@@ -4,25 +4,31 @@ let CONFIG = {
   debug: false                        // Debug mode status
 };
 
+let checkPending = false;
+
 function check() {
+  if (checkPending) {
+    Shelly.call("Switch.Set", { id: CONFIG.switch_id, on: false });
+    console.log("Script list check did not return");
+    return;
+  }
+  checkPending = true;
   Shelly.call('Script.List', {}, function(result, err_code, err_message) {
-    if (err_code === 0) {
-      let scriptFound = false;
+    checkPending = false;
+    if (err_code === 0 && result && result.scripts) {
       let scriptRunning = false;
 
-      // Use a for-loop to search for the script
       for (let i = 0; i < result.scripts.length; i++) {
-        if (result.scripts[i].name === CONFIG.script_name) {
-          scriptFound = true;
-          scriptRunning = result.scripts[i].running;
+        let script = result.scripts[i];
+        if (script && script.name === CONFIG.script_name) {
+          scriptRunning = script.running === true;
           break;
         }
       }
 
-      // Check if the script is found and whether it's running
-      if (scriptFound && !scriptRunning) {
+      if (!scriptRunning) {
         Shelly.call("Switch.Set", { id: CONFIG.switch_id, on: false });
-        if (CONFIG.debug) console.log("Heater control script not running, heater turned off");
+        if (CONFIG.debug) console.log("Heater control script missing or stopped, heater turned off");
       } else {
         if (CONFIG.debug) console.log("Heater control script is running");
       }

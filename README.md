@@ -2,11 +2,11 @@
 
 ## Overview
 
-This repository contains two JavaScript scripts designed for the **Shelly Plus 2PM** smart relay, equipped with a **Shelly Addon** featuring two **DS18B20 temperature sensors**. These scripts provide an **automated, safe, and configurable** solution for managing a sauna heater, ensuring efficient operation while maintaining safety standards.
+This repository contains two JavaScript scripts for controlling a sauna heater with a **Shelly Plus 2PM**, a **Shelly Add-on**, and two **DS18B20 temperature sensors**. Use the scripts alongside the heater's own overheat protection.
 
 ## Scripts Description
 
-### **1. Sauna Heater Control Script (`sauna_heater_control.js`)**
+### **1. Sauna Heater Control Script (`heater_control.js`)**
 
 This script is responsible for the real-time **monitoring and control** of the sauna heater. It continuously reads the temperature from two DS18B20 sensors placed at different locations within the sauna, ensuring safe and efficient heating.
 
@@ -17,7 +17,7 @@ This script is responsible for the real-time **monitoring and control** of the s
 - **Overheating protection:** Automatically stops the heater if:
   - The maximum allowed temperature is exceeded.
   - The temperature difference between the two sensors exceeds a predefined safety threshold.
-- **Configurable sensor failure handling:** The heater will only shut down if sensor readings fail **for a configurable number of consecutive attempts** (`consecutive_null_threshold`).
+- **Configurable sensor failure handling:** Heating pauses at the first invalid reading. After `consecutive_null_threshold` failed checks in a row, the session ends and the indicator blinks.
 - **Maximum operation time:** Prevents the sauna from running indefinitely by enforcing a hard limit on operating time.
 - **User control via Shelly input:** Allows manual activation and deactivation of the sauna via a connected switch.
 - **Visual status indicator:** Green LED shows sauna status (on/blinking when error).
@@ -50,7 +50,7 @@ For **older Shelly devices** that don't support Virtual Components, settings are
 
 To modify settings:
 1. Navigate to **Menu → Advanced → KVS** in the Shelly web interface
-2. Find the `SaunaConfig` key
+2. Find the `SaunaConfig<scriptId>` key, for example `SaunaConfig1` for script ID 1
 3. Edit the JSON values
 4. Restart the script to apply changes
 
@@ -68,7 +68,7 @@ All parameters with their defaults:
 | `thermal_runaway` | Maximum allowed temperature difference between sensors | `30°C` |
 | `thermal_runaway_max` | Maximum safe temperature | `110°C` |
 | `safety_script_name` | Name of the safety watchdog script | `"heater_watchdog"` |
-| `consecutive_null_threshold` | Number of consecutive failed sensor readings before stopping the heater | `5` |
+| `consecutive_null_threshold` | Number of consecutive failed sensor checks before ending the session | `5` |
 | `debug` | Enable/disable debug logs | `false` |
 | `manualKVS` | Force KVS mode instead of Virtual Components | `false` |
 
@@ -77,8 +77,8 @@ All parameters with their defaults:
 This script acts as a **fail-safe mechanism**, ensuring that the main control script is running and that the heater is not left on unintentionally.
 
 #### **Functions:**
-- Periodically **checks if the `sauna_heater_control.js` script is running**.
-- Automatically **turns off the sauna heater** if the primary control script stops or encounters an error.
+- Periodically checks whether the `heater_control` script is running.
+- Turns the heater output off if the control script is missing or stopped, or the script list cannot be read.
 - Provides an extra layer of **safety and reliability** by preventing unexpected heater operation.
 
 ## **Application & Use Case**
@@ -93,9 +93,10 @@ To install and use these scripts:
 
 1. **Set up your Shelly Plus 2PM** with the necessary addons and DS18B20 temperature sensors.
 2. **Customize the script configuration (`CONFIG` object)** to match your sauna setup.
+   - If you change the heater output ID in the control script or KVS, use the same ID in the watchdog script.
 3. **Upload the scripts to your Shelly device**:
    - Navigate to the **Shelly Script Editor** in the **Shelly web interface**.
-   - Copy and paste the scripts (`sauna_heater_control.js` and `heater_watchdog.js`) into separate scripts.
+   - Copy `heater_control.js` and `heater_watchdog.js` into separate scripts named `heater_control` and `heater_watchdog`.
    - Save and run the scripts.
 4. **Configure the startup behavior**:
    - Ensure that **both scripts start automatically** when the Shelly device is powered on.
@@ -106,12 +107,12 @@ To install and use these scripts:
 ### **For devices with Virtual Components:**
 - **To adjust the sauna temperature:** Use the **"Target Temperature"** slider in the Shelly web UI
 - **To change temperature hysteresis:** Adjust the **"Temperature Delta"** slider (1-15°C)
-- **To prevent temporary sensor failures from shutting down the heater:** Increase **"Sensor Fail Threshold"**
-- Changes take effect immediately - no script restart required
+- **"Sensor Fail Threshold"** sets how many consecutive failed checks end the session.
+- Restart the control script to apply changes.
 
 ### **For devices using KVS storage:**
 - **To adjust the sauna temperature:** Modify `temp_setpoint` in the `CONFIG` object or KVS
-- **To prevent temporary sensor failures from shutting down the heater:** Increase `consecutive_null_threshold` in KVS
+- `consecutive_null_threshold` sets how many consecutive failed checks end the session.
 - **To disable debugging messages:** Set `debug: false` in the `CONFIG` object
 - Restart the script after making changes
 
